@@ -1,11 +1,20 @@
-use std::io::{Error, ErrorKind, Result};
+#![no_std]
 
-fn unexpected_eof() -> Error {
-    Error::new(ErrorKind::UnexpectedEof, "unexpected end of message")
-}
+extern crate alloc;
 
-fn buffer_too_small() -> Error {
-    Error::new(ErrorKind::WriteZero, "buffer is too small for the message")
+mod error;
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub use error::{Error, Result};
+
+/// Items that the generated code names but that are not in the `core` prelude.
+#[doc(hidden)]
+pub mod __private {
+    pub use alloc::string::String;
+    pub use alloc::vec::Vec;
 }
 
 #[doc(hidden)]
@@ -26,7 +35,7 @@ macro_rules! impl_primitive {
             }
 
             fn read(reader: &mut Reader<'_>) -> Result<Self> {
-                let mut bytes = [0; std::mem::size_of::<$ty>()];
+                let mut bytes = [0; core::mem::size_of::<$ty>()];
                 reader.read_exact(&mut bytes)?;
                 Ok(Self::from_le_bytes(bytes))
             }
@@ -62,7 +71,7 @@ impl<'a> Writer<'a> {
             .offset
             .checked_add(buf.len())
             .filter(|&end| end <= self.data.len())
-            .ok_or_else(buffer_too_small)?;
+            .ok_or(Error::BufferTooSmall)?;
 
         self.data[self.offset..end].copy_from_slice(buf);
         self.offset = end;
@@ -128,7 +137,7 @@ impl<'a> Reader<'a> {
             .offset
             .checked_add(length)
             .filter(|&end| end <= self.data.len())
-            .ok_or_else(unexpected_eof)?;
+            .ok_or(Error::UnexpectedEof)?;
         let bytes = &self.data[self.offset..end];
 
         self.offset = end;
@@ -148,12 +157,12 @@ impl<'a> Reader<'a> {
     pub fn read_string(&mut self) -> Result<String> {
         // Take the bytes before allocating, such that a bogus length is
         // rejected instead of being passed to the allocator.
-        let length = usize::try_from(self.read_varint()?).map_err(|_| unexpected_eof())?;
+        let length = usize::try_from(self.read_varint()?).map_err(|_| Error::UnexpectedEof)?;
         let bytes = self.take(length)?;
 
         match core::str::from_utf8(bytes) {
             Ok(string) => Ok(String::from(string)),
-            Err(_) => Err(Error::new(ErrorKind::InvalidData, "Invalid UTF-8 string")),
+            Err(_) => Err(Error::InvalidUtf8),
         }
     }
 

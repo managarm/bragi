@@ -1,4 +1,13 @@
+// Kept no_std so that the generated bindings are compiled against the core
+// prelude only, which is what no_std users of bragi see. The bindings are not
+// restricted to cfg(test) such that they are also built without std linked.
+#![no_std]
+
+#[cfg_attr(test, macro_use)]
+extern crate alloc;
 #[cfg(test)]
+extern crate std;
+
 bragi::include_binding! {
     mod arrays_bragi = "arrays.rs",
     mod basic_bragi = "basic.rs",
@@ -20,7 +29,7 @@ mod reader {
         let buffer = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, b'x'];
 
         let err = bragi::Reader::new(&buffer).read_string().unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(err, bragi::Error::UnexpectedEof);
     }
 }
 
@@ -31,7 +40,7 @@ mod arrays {
     use bragi::Message;
 
     #[test]
-    fn test1() -> std::io::Result<()> {
+    fn test1() -> bragi::Result<()> {
         let msg = Test1::new(vec![0xDE, 0xAD, 0xBE, 0xEF]);
 
         assert_eq!(Test1::MESSAGE_ID, 1);
@@ -47,7 +56,7 @@ mod arrays {
     }
 
     #[test]
-    fn test2() -> std::io::Result<()> {
+    fn test2() -> bragi::Result<()> {
         let msg = Test2::new([0xDE, 0xAD, 0xBE, 0xEF, 0xFF]);
 
         assert_eq!(Test2::MESSAGE_ID, 2);
@@ -63,7 +72,7 @@ mod arrays {
     }
 
     #[test]
-    fn test3() -> std::io::Result<()> {
+    fn test3() -> bragi::Result<()> {
         let msg = Test3::new(vec![
             vec![0xDE, 0xAD, 0xBE, 0xEF],
             vec![0xCA, 0xFE, 0xBA, 0xBE],
@@ -86,7 +95,7 @@ mod arrays {
     }
 
     #[test]
-    fn test4() -> std::io::Result<()> {
+    fn test4() -> bragi::Result<()> {
         let msg = Test4::new(
             vec![
                 [0xDE, 0xAD, 0xBE, 0xEF, 0xFF],
@@ -124,7 +133,7 @@ mod arrays {
     }
 
     #[test]
-    fn test5() -> std::io::Result<()> {
+    fn test5() -> bragi::Result<()> {
         let msg = Test5::new([
             [0xDE, 0xAD, 0xBE, 0xEF],
             [0xCA, 0xFE, 0xBA, 0xBE],
@@ -158,7 +167,7 @@ mod array_bounds {
     use super::arrays_bragi::*;
 
     #[test]
-    fn oversized_fixed_array() -> std::io::Result<()> {
+    fn oversized_fixed_array() -> bragi::Result<()> {
         let msg = Test4::new(
             vec![[1, 2, 3, 4, 5]],
             [vec![], vec![], vec![], vec![], vec![]],
@@ -171,7 +180,7 @@ mod array_bounds {
         buffer[11] = 2 * 9 + 1;
 
         let err = bragi::head_from_bytes::<Test4>(&buffer).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(err, bragi::Error::ArrayTooLong);
 
         Ok(())
     }
@@ -184,31 +193,31 @@ mod basic {
     use bragi::Message;
 
     #[test]
-    fn oversized_head() -> std::io::Result<()> {
+    fn oversized_head() -> bragi::Result<()> {
         let msg = Test::new(0, 0, "x".repeat(Test::HEAD_SIZE));
 
         assert!(msg.size_of_head() > Test::HEAD_SIZE);
 
         let err = bragi::head_to_bytes(&msg).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(err, bragi::Error::HeadTooLarge);
 
         Ok(())
     }
 
     #[test]
-    fn truncated_head() -> std::io::Result<()> {
+    fn truncated_head() -> bragi::Result<()> {
         let msg = Test::new(0xDEADBEEF, 0xDEADBEEFCAFEBABE, "Hello, world!".into());
         let buffer = bragi::head_to_bytes(&msg)?;
 
         // Cut the head off in the middle of the string.
         let err = bragi::head_from_bytes::<Test>(&buffer[..buffer.len() - 4]).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(err, bragi::Error::UnexpectedEof);
 
         Ok(())
     }
 
     #[test]
-    fn head_into_slice() -> std::io::Result<()> {
+    fn head_into_slice() -> bragi::Result<()> {
         let msg = Test::new(0xDEADBEEF, 0xDEADBEEFCAFEBABE, "Hello, world!".into());
         let expected = bragi::head_to_bytes(&msg)?;
 
@@ -223,13 +232,13 @@ mod basic {
 
         // A buffer that is too small is an error, not a truncated message.
         let err = bragi::write_head(&mut buffer[..expected.len() - 1], &msg).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::WriteZero);
+        assert_eq!(err, bragi::Error::BufferTooSmall);
 
         Ok(())
     }
 
     #[test]
-    fn basic_test() -> std::io::Result<()> {
+    fn basic_test() -> bragi::Result<()> {
         let mut msg = Test::new(0xDEADBEEF, 0xDEADBEEFCAFEBABE, "Hello, world!".into());
 
         msg.set_d(1337);
@@ -260,7 +269,7 @@ mod empty {
     use bragi::Message;
 
     #[test]
-    fn empty_head() -> std::io::Result<()> {
+    fn empty_head() -> bragi::Result<()> {
         let msg = TestEmptyHead::new("Empty head".into());
 
         assert_eq!(TestEmptyHead::MESSAGE_ID, 1);
@@ -281,7 +290,7 @@ mod empty {
     }
 
     #[test]
-    fn empty_tail() -> std::io::Result<()> {
+    fn empty_tail() -> bragi::Result<()> {
         let msg = TestEmptyTail::new("Empty tail".into());
 
         assert_eq!(TestEmptyTail::MESSAGE_ID, 2);
@@ -298,7 +307,7 @@ mod empty {
     }
 
     #[test]
-    fn no_tail() -> std::io::Result<()> {
+    fn no_tail() -> bragi::Result<()> {
         let msg = TestNoTail::new("No tail".into());
 
         assert_eq!(TestNoTail::MESSAGE_ID, 3);
@@ -315,7 +324,7 @@ mod empty {
     }
 
     #[test]
-    fn empty_message() -> std::io::Result<()> {
+    fn empty_message() -> bragi::Result<()> {
         let msg = TestEmptyMessage::new();
 
         assert_eq!(TestEmptyMessage::MESSAGE_ID, 4);
@@ -337,7 +346,7 @@ mod enums {
     use bragi::Message;
 
     #[test]
-    fn enums_test() -> std::io::Result<()> {
+    fn enums_test() -> bragi::Result<()> {
         let msg = Test::new(
             Foo::D,
             Bar::E,
@@ -375,7 +384,7 @@ mod enums {
     }
 
     #[test]
-    fn nested_test() -> std::io::Result<()> {
+    fn nested_test() -> bragi::Result<()> {
         let nested = Nested::new(
             Bar::E,
             vec![Bar::A, Bar::C, Bar::F],
@@ -412,7 +421,7 @@ mod enums {
     }
 
     #[test]
-    fn invalid_enum_test() -> std::io::Result<()> {
+    fn invalid_enum_test() -> bragi::Result<()> {
         let msg = Test::new(Foo::D, Bar::E, vec![], [Bar::A; 4]);
         let mut buffer = bragi::head_to_bytes(&msg)?;
 
@@ -420,13 +429,13 @@ mod enums {
         buffer[8] = 99;
 
         let err = bragi::head_from_bytes::<Test>(&buffer).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(err, bragi::Error::InvalidEnumValue);
 
         Ok(())
     }
 
     #[test]
-    fn invalid_enum_in_dynamic_part_test() -> std::io::Result<()> {
+    fn invalid_enum_in_dynamic_part_test() -> bragi::Result<()> {
         let nested = Nested::new(
             Bar::E,
             vec![Bar::A, Bar::C, Bar::F],
@@ -442,7 +451,7 @@ mod enums {
         buffer[20] = 2 * 63 + 1;
 
         let err = bragi::head_from_bytes::<Test2>(&buffer).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(err, bragi::Error::InvalidEnumValue);
 
         Ok(())
     }
@@ -469,7 +478,7 @@ mod preamble {
     use bragi::Message;
 
     #[test]
-    fn test_foo() -> std::io::Result<()> {
+    fn test_foo() -> bragi::Result<()> {
         let msg = Foo::new("Hello...".into());
 
         assert_eq!(Foo::MESSAGE_ID, 1);
@@ -490,7 +499,7 @@ mod preamble {
     }
 
     #[test]
-    fn test_bar() -> std::io::Result<()> {
+    fn test_bar() -> bragi::Result<()> {
         let msg = Bar::new("..world!".into(), 123456789);
 
         assert_eq!(Bar::MESSAGE_ID, 2);
@@ -519,7 +528,7 @@ mod structs {
     use bragi::Message;
 
     #[test]
-    fn test1() -> std::io::Result<()> {
+    fn test1() -> bragi::Result<()> {
         let foo = Foo::new(
             "Hello".into(),
             0xDEADBEEFCAFEBABE,
@@ -545,7 +554,7 @@ mod structs {
     }
 
     #[test]
-    fn test2() -> std::io::Result<()> {
+    fn test2() -> bragi::Result<()> {
         let bar1 = Bar::new("Hello".into(), 1);
         let bar2 = Bar::new("World".into(), 2);
         let msg = Test2::new(vec![bar1, bar2]);
@@ -568,7 +577,7 @@ mod structs {
     }
 
     #[test]
-    fn test3() -> std::io::Result<()> {
+    fn test3() -> bragi::Result<()> {
         let bar = Bar::new("Hello".into(), 1);
         let foo1 = Foo::new(
             "World".into(),
@@ -611,7 +620,7 @@ mod structs {
     }
 
     #[test]
-    fn test4() -> std::io::Result<()> {
+    fn test4() -> bragi::Result<()> {
         let foo = Foo::new(
             "Hello".into(),
             0xDEADBEEFCAFEBABE,
@@ -630,7 +639,7 @@ mod structs {
     }
 
     #[test]
-    fn test5() -> std::io::Result<()> {
+    fn test5() -> bragi::Result<()> {
         let bar = Bar::new("Hello".into(), 1);
         let msg = Test5::new(0xDEADBEEF, bar, "World".into());
 
@@ -651,7 +660,7 @@ mod varint {
     use super::varint_bragi::*;
 
     #[test]
-    fn test1() -> std::io::Result<()> {
+    fn test1() -> bragi::Result<()> {
         let values = Values::new(1 << 48, 1 << 49, (1 << 56) - 1, 1 << 56, -1);
         let msg = Test1::new(values);
 
@@ -674,7 +683,7 @@ mod bitfield {
     use super::bitfield_bragi::*;
 
     #[test]
-    fn test1() -> std::io::Result<()> {
+    fn test1() -> bragi::Result<()> {
         let holder = Holder::new(
             Flags8::A | Flags8::C,
             Flags32::D | Flags32::E,
