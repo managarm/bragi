@@ -3,8 +3,6 @@ from .types import *
 
 
 IO_RESULT = "std::io::Result<()>"
-WRTIER_GENERIC = "std::io::Write"
-READER_GENERIC = "std::io::Read + std::io::Seek"
 
 
 def flatten(l):
@@ -54,11 +52,11 @@ class Decoder:
 
             out += self.parent.line(
                 f"let ptr = reader.read_integer::<{ptr_type}>()?;")
-            out += self.parent.line(f"let prev_offset = reader.offset()?;")
+            out += self.parent.line(f"let prev_offset = reader.offset();")
             out += self.parent.line(
-                f"reader.seek(ptr{' as u64' if ptr_type != 'u64' else ''})?;")
+                f"reader.seek(ptr{' as u64' if ptr_type != 'u64' else ''});")
             out += self.generate_decode_dynamic(expr, member)
-            out += self.parent.line(f"reader.seek(prev_offset)?;")
+            out += self.parent.line(f"reader.seek(prev_offset);")
 
             self.parent.dedent()
 
@@ -744,11 +742,11 @@ class CodeGenerator:
 
     def generate_part_encoder(self, what, parent, members):
         out = self.line(
-            f"fn encode_{what}<W: {WRTIER_GENERIC}>(&self, writer: &mut W) -> {IO_RESULT} {{")
+            f"fn encode_{what}(&self, bytes: &mut [u8]) -> {IO_RESULT} {{")
 
         self.indent()
 
-        out += self.line(f"let mut writer = bragi::Writer::new(writer);")
+        out += self.line(f"let mut writer = bragi::Writer::new(bytes);")
 
         if what == "head":
             out += self.line(f"if self.size_of_head() > Self::HEAD_SIZE {{")
@@ -811,11 +809,10 @@ class CodeGenerator:
 
     def generate_struct_encoder(self, parent, members):
         out = self.line(
-            f"fn encode_body<W: {WRTIER_GENERIC}>(&self, writer: &mut W) -> {IO_RESULT} {{")
+            f"fn encode_body(&self, writer: &mut bragi::Writer<'_>) -> {IO_RESULT} {{")
 
         self.indent()
 
-        out += self.line(f"let mut writer = bragi::Writer::new(writer);")
         dyn_enc = DynamicEncoder(self)
 
         for member in members:
@@ -839,11 +836,11 @@ class CodeGenerator:
 
     def generate_part_decoder(self, what, parent, members):
         out = self.line(
-            f"fn decode_{what}<R: {READER_GENERIC}>(&mut self, reader: &mut R) -> {IO_RESULT} {{")
+            f"fn decode_{what}(&mut self, bytes: &[u8]) -> {IO_RESULT} {{")
 
         self.indent()
 
-        out += self.line(f"let mut reader = bragi::Reader::new(reader);")
+        out += self.line(f"let mut reader = bragi::Reader::new(bytes);")
 
         if what == "head":
             out += self.line(f"let id = reader.read_integer::<u32>()?;")
@@ -884,11 +881,10 @@ class CodeGenerator:
 
     def generate_struct_decoder(self, parent, members):
         out = self.line(
-            f"fn decode_body<R: {READER_GENERIC}>(&mut self, reader: &mut R) -> {IO_RESULT} {{")
+            f"fn decode_body(&mut self, reader: &mut bragi::Reader<'_>) -> {IO_RESULT} {{")
 
         self.indent()
 
-        out += self.line(f"let mut reader = bragi::Reader::new(reader);")
         dec = Decoder(self)
 
         for member in members:

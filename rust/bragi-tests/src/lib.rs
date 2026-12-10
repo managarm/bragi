@@ -13,6 +13,18 @@ bragi::include_binding! {
 }
 
 #[cfg(test)]
+mod reader {
+    #[test]
+    fn oversized_string() {
+        // A string that claims to be u64::MAX bytes long.
+        let buffer = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, b'x'];
+
+        let err = bragi::Reader::new(&buffer).read_string().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+}
+
+#[cfg(test)]
 mod arrays {
     use super::arrays_bragi::*;
 
@@ -179,6 +191,39 @@ mod basic {
 
         let err = bragi::head_to_bytes(&msg).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_head() -> std::io::Result<()> {
+        let msg = Test::new(0xDEADBEEF, 0xDEADBEEFCAFEBABE, "Hello, world!".into());
+        let buffer = bragi::head_to_bytes(&msg)?;
+
+        // Cut the head off in the middle of the string.
+        let err = bragi::head_from_bytes::<Test>(&buffer[..buffer.len() - 4]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+
+        Ok(())
+    }
+
+    #[test]
+    fn head_into_slice() -> std::io::Result<()> {
+        let msg = Test::new(0xDEADBEEF, 0xDEADBEEFCAFEBABE, "Hello, world!".into());
+        let expected = bragi::head_to_bytes(&msg)?;
+
+        assert_eq!(expected.len(), msg.size_of_head());
+
+        // A buffer that is larger than the head is only written at its start.
+        let mut buffer = [0xAAu8; Test::HEAD_SIZE];
+        bragi::write_head(&mut buffer, &msg)?;
+
+        assert_eq!(&buffer[..expected.len()], &expected[..]);
+        assert!(buffer[expected.len()..].iter().all(|&byte| byte == 0xAA));
+
+        // A buffer that is too small is an error, not a truncated message.
+        let err = bragi::write_head(&mut buffer[..expected.len() - 1], &msg).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WriteZero);
 
         Ok(())
     }
