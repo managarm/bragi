@@ -126,6 +126,11 @@ impl<'a> Reader<'a> {
         self.offset as u64
     }
 
+    /// Returns the number of bytes between the current offset and the end.
+    pub fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.offset)
+    }
+
     /// Sets the offset of the next read. Seeking past the end is not an error
     /// by itself, but nothing can be read from there.
     pub fn seek(&mut self, offset: u64) {

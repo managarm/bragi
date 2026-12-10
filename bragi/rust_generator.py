@@ -266,7 +266,7 @@ class Decoder:
                     f"let mut {items_var}: {array_type} = bragi::array_init(|_| Default::default());")
             else:
                 out += self.parent.line(
-                    f"let mut {items_var} = Vec::with_capacity(size);")
+                    f"let mut {items_var} = Vec::with_capacity(size.min(reader.remaining()));")
 
             index = "i" if expr_type.n_elements else "_"
             out += self.parent.line(f"for {index} in 0..size {{")

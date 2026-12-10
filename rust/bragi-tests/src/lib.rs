@@ -167,6 +167,27 @@ mod array_bounds {
     use super::arrays_bragi::*;
 
     #[test]
+    fn oversized_dynamic_array() -> bragi::Result<()> {
+        let msg = Test1::new(vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        let buffer = bragi::head_to_bytes(&msg)?;
+
+        // Replace the length of the array (4, encoded as a one-byte varint)
+        // by u64::MAX.
+        let at = buffer
+            .windows(2)
+            .position(|w| w == [2 * 4 + 1, 0xDE])
+            .unwrap();
+        let mut bogus = buffer[..at].to_vec();
+        bogus.extend_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        bogus.extend_from_slice(&buffer[at + 1..]);
+
+        let err = bragi::head_from_bytes::<Test1>(&bogus).unwrap_err();
+        assert_eq!(err, bragi::Error::UnexpectedEof);
+
+        Ok(())
+    }
+
+    #[test]
     fn oversized_fixed_array() -> bragi::Result<()> {
         let msg = Test4::new(
             vec![[1, 2, 3, 4, 5]],
