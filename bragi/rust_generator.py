@@ -2,9 +2,7 @@ from .tokens import *
 from .types import *
 
 
-IO_RESULT = "std::io::Result<()>"
-WRTIER_GENERIC = "std::io::Write"
-READER_GENERIC = "std::io::Read + std::io::Seek"
+RESULT = "::bragi::Result<()>"
 
 
 def flatten(l):
@@ -35,11 +33,6 @@ def camel_case(name: str) -> str:
     return "".join(word.capitalize() for word in name.split("_"))
 
 
-def invalid_data(message):
-    return (f"std::io::Error::new(std::io::ErrorKind::InvalidData, "
-            f"\"{message}\")")
-
-
 class Decoder:
     def __init__(self, parent):
         self.parent = parent
@@ -54,11 +47,11 @@ class Decoder:
 
             out += self.parent.line(
                 f"let ptr = reader.read_integer::<{ptr_type}>()?;")
-            out += self.parent.line(f"let prev_offset = reader.offset()?;")
+            out += self.parent.line(f"let prev_offset = reader.offset();")
             out += self.parent.line(
-                f"reader.seek(ptr{' as u64' if ptr_type != 'u64' else ''})?;")
+                f"reader.seek(ptr{' as u64' if ptr_type != 'u64' else ''});")
             out += self.generate_decode_dynamic(expr, member)
-            out += self.parent.line(f"reader.seek(prev_offset)?;")
+            out += self.parent.line(f"reader.seek(prev_offset);")
 
             self.parent.dedent()
 
@@ -102,7 +95,7 @@ class Decoder:
             else:
                 out += self.parent.line(set_value(
                     f"{expr_type.name}::try_from(tmp).map_err(|_| "
-                    f"{invalid_data('Invalid ' + expr_type.name + ' value')})?"))
+                    f"::bragi::Error::InvalidEnumValue)?"))
 
             return out
         elif expr_type.identity is TypeIdentity.STRING:
@@ -171,7 +164,7 @@ class Decoder:
                 out += self.parent.line("}")
 
             out += self.parent.line(
-                "_ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, \"Unknown tag\")),")
+                "_ => return Err(::bragi::Error::UnknownTag),")
 
             self.parent.dedent()
 
@@ -243,7 +236,7 @@ class Decoder:
             else:
                 return self.parent.line(set_value(
                     f"{expr_type.name}::try_from({value_expr}).map_err(|_| "
-                    f"{invalid_data('Invalid ' + expr_type.name + ' value')})?"))
+                    f"::bragi::Error::InvalidEnumValue)?"))
         elif expr_type.identity is TypeIdentity.STRING:
             return self.parent.line(set_value(f"reader.read_string()?"))
         elif expr_type.identity is TypeIdentity.ARRAY:
@@ -264,7 +257,7 @@ class Decoder:
                 self.parent.indent()
 
                 out += self.parent.line(
-                    f"return Err({invalid_data('Array is longer than its declared size')});")
+                    "return Err(::bragi::Error::ArrayTooLong);")
 
                 self.parent.dedent()
 
@@ -273,7 +266,7 @@ class Decoder:
                     f"let mut {items_var}: {array_type} = bragi::array_init(|_| Default::default());")
             else:
                 out += self.parent.line(
-                    f"let mut {items_var} = Vec::with_capacity(size);")
+                    f"let mut {items_var} = Vec::with_capacity(size.min(reader.remaining()));")
 
             index = "i" if expr_type.n_elements else "_"
             out += self.parent.line(f"for {index} in 0..size {{")
@@ -744,11 +737,11 @@ class CodeGenerator:
 
     def generate_part_encoder(self, what, parent, members):
         out = self.line(
-            f"fn encode_{what}<W: {WRTIER_GENERIC}>(&self, writer: &mut W) -> {IO_RESULT} {{")
+            f"fn encode_{what}(&self, bytes: &mut [u8]) -> {RESULT} {{")
 
         self.indent()
 
-        out += self.line(f"let mut writer = bragi::Writer::new(writer);")
+        out += self.line(f"let mut writer = bragi::Writer::new(bytes);")
 
         if what == "head":
             out += self.line(f"if self.size_of_head() > Self::HEAD_SIZE {{")
@@ -756,7 +749,7 @@ class CodeGenerator:
             self.indent()
 
             out += self.line(
-                f"return Err({invalid_data('Head is larger than the declared head size')});")
+                "return Err(::bragi::Error::HeadTooLarge);")
 
             self.dedent()
 
@@ -811,11 +804,10 @@ class CodeGenerator:
 
     def generate_struct_encoder(self, parent, members):
         out = self.line(
-            f"fn encode_body<W: {WRTIER_GENERIC}>(&self, writer: &mut W) -> {IO_RESULT} {{")
+            f"fn encode_body(&self, writer: &mut ::bragi::Writer<'_>) -> {RESULT} {{")
 
         self.indent()
 
-        out += self.line(f"let mut writer = bragi::Writer::new(writer);")
         dyn_enc = DynamicEncoder(self)
 
         for member in members:
@@ -839,11 +831,11 @@ class CodeGenerator:
 
     def generate_part_decoder(self, what, parent, members):
         out = self.line(
-            f"fn decode_{what}<R: {READER_GENERIC}>(&mut self, reader: &mut R) -> {IO_RESULT} {{")
+            f"fn decode_{what}(&mut self, bytes: &[u8]) -> {RESULT} {{")
 
         self.indent()
 
-        out += self.line(f"let mut reader = bragi::Reader::new(reader);")
+        out += self.line(f"let mut reader = bragi::Reader::new(bytes);")
 
         if what == "head":
             out += self.line(f"let id = reader.read_integer::<u32>()?;")
@@ -853,7 +845,7 @@ class CodeGenerator:
             self.indent()
 
             out += self.line(
-                f"return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, \"Invalid message ID\"));")
+                "return Err(::bragi::Error::InvalidMessageId);")
 
             self.dedent()
 
@@ -884,11 +876,10 @@ class CodeGenerator:
 
     def generate_struct_decoder(self, parent, members):
         out = self.line(
-            f"fn decode_body<R: {READER_GENERIC}>(&mut self, reader: &mut R) -> {IO_RESULT} {{")
+            f"fn decode_body(&mut self, reader: &mut ::bragi::Reader<'_>) -> {RESULT} {{")
 
         self.indent()
 
-        out += self.line(f"let mut reader = bragi::Reader::new(reader);")
         dec = Decoder(self)
 
         for member in members:
@@ -1317,7 +1308,11 @@ class CodeGenerator:
     def generate(self):
         output = [
             "// This file is generated by bragi. Any changes will be overwritten.\n",
-            "use bragi::Struct;\n"
+            "use bragi::Struct;\n",
+            # String and Vec are not in the core prelude, so name them
+            # explicitly to keep the output usable from no_std crates.
+            "#[allow(unused_imports)]\n",
+            "use ::bragi::__private::{String, Vec};\n",
         ]
 
         for token in self.units[0].tokens:

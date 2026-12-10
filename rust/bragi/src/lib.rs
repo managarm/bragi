@@ -1,24 +1,41 @@
-use std::io::{Cursor, Read, Result, Seek, SeekFrom, Write};
+#![no_std]
+
+extern crate alloc;
+
+mod error;
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub use error::{Error, Result};
+
+/// Items that the generated code names but that are not in the `core` prelude.
+#[doc(hidden)]
+pub mod __private {
+    pub use alloc::string::String;
+    pub use alloc::vec::Vec;
+}
 
 #[doc(hidden)]
 pub use array_init::array_init;
 
 #[doc(hidden)]
 pub trait Primitive: Sized {
-    fn write<W: Write>(self, writer: &mut Writer<W>) -> Result<()>;
-    fn read<R: Read + Seek>(reader: &mut Reader<R>) -> Result<Self>;
+    fn write(self, writer: &mut Writer<'_>) -> Result<()>;
+    fn read(reader: &mut Reader<'_>) -> Result<Self>;
 }
 
 macro_rules! impl_primitive {
     ($($ty:ty),*) => {
         $(impl Primitive for $ty {
-            fn write<W: Write>(self, writer: &mut Writer<W>) -> Result<()> {
+            fn write(self, writer: &mut Writer<'_>) -> Result<()> {
                 let bytes = self.to_le_bytes();
                 writer.write_all(&bytes)
             }
 
-            fn read<R: Read + Seek>(reader: &mut Reader<R>) -> Result<Self> {
-                let mut bytes = [0; std::mem::size_of::<$ty>()];
+            fn read(reader: &mut Reader<'_>) -> Result<Self> {
+                let mut bytes = [0; core::mem::size_of::<$ty>()];
                 reader.read_exact(&mut bytes)?;
                 Ok(Self::from_le_bytes(bytes))
             }
@@ -29,19 +46,20 @@ macro_rules! impl_primitive {
 impl_primitive!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
 
 #[doc(hidden)]
-pub struct Writer<'a, W: Write> {
-    writer: &'a mut W,
+pub struct Writer<'a> {
+    data: &'a mut [u8],
     offset: usize,
 }
 
 #[doc(hidden)]
-pub struct Reader<'a, R: Read + Seek> {
-    reader: &'a mut R,
+pub struct Reader<'a> {
+    data: &'a [u8],
+    offset: usize,
 }
 
-impl<'a, W: Write> Writer<'a, W> {
-    pub fn new(writer: &'a mut W) -> Self {
-        Self { writer, offset: 0 }
+impl<'a> Writer<'a> {
+    pub fn new(data: &'a mut [u8]) -> Self {
+        Self { data, offset: 0 }
     }
 
     pub fn offset(&self) -> usize {
@@ -49,8 +67,15 @@ impl<'a, W: Write> Writer<'a, W> {
     }
 
     pub fn write_all(&mut self, buf: &[u8]) -> Result<()> {
-        self.writer.write_all(buf)?;
-        self.offset += buf.len();
+        let end = self
+            .offset
+            .checked_add(buf.len())
+            .filter(|&end| end <= self.data.len())
+            .ok_or(Error::BufferTooSmall)?;
+
+        self.data[self.offset..end].copy_from_slice(buf);
+        self.offset = end;
+
         Ok(())
     }
 
@@ -61,8 +86,7 @@ impl<'a, W: Write> Writer<'a, W> {
     pub fn write_string(&mut self, value: &str) -> Result<()> {
         let bytes = value.as_bytes();
         self.write_varint(bytes.len() as u64)?;
-        self.writer.write_all(bytes)?;
-        Ok(())
+        self.write_all(bytes)
     }
 
     pub fn write_varint(&mut self, mut value: u64) -> Result<()> {
@@ -85,29 +109,50 @@ impl<'a, W: Write> Writer<'a, W> {
             length += 1;
         }
 
-        self.writer.write_all(&buffer[..length])
+        self.write_all(&buffer[..length])
     }
 
     pub fn write_struct<S: Struct>(&mut self, value: &S) -> Result<()> {
-        value.encode_body(self.writer)
+        value.encode_body(self)
     }
 }
 
-impl<'a, R: Read + Seek> Reader<'a, R> {
-    pub fn new(reader: &'a mut R) -> Self {
-        Self { reader }
+impl<'a> Reader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, offset: 0 }
     }
 
-    pub fn offset(&mut self) -> Result<u64> {
-        self.reader.stream_position()
+    pub fn offset(&self) -> u64 {
+        self.offset as u64
     }
 
-    pub fn seek(&mut self, offset: u64) -> Result<u64> {
-        self.reader.seek(SeekFrom::Start(offset))
+    /// Returns the number of bytes between the current offset and the end.
+    pub fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.offset)
+    }
+
+    /// Sets the offset of the next read. Seeking past the end is not an error
+    /// by itself, but nothing can be read from there.
+    pub fn seek(&mut self, offset: u64) {
+        self.offset = usize::try_from(offset).unwrap_or(usize::MAX);
+    }
+
+    fn take(&mut self, length: usize) -> Result<&'a [u8]> {
+        let end = self
+            .offset
+            .checked_add(length)
+            .filter(|&end| end <= self.data.len())
+            .ok_or(Error::UnexpectedEof)?;
+        let bytes = &self.data[self.offset..end];
+
+        self.offset = end;
+
+        Ok(bytes)
     }
 
     pub fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
-        self.reader.read_exact(buf)
+        buf.copy_from_slice(self.take(buf.len())?);
+        Ok(())
     }
 
     pub fn read_integer<T: Primitive>(&mut self) -> Result<T> {
@@ -115,24 +160,21 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
     }
 
     pub fn read_string(&mut self) -> Result<String> {
-        let length = self.read_varint()? as usize;
-        let mut buffer = vec![0u8; length];
+        // Take the bytes before allocating, such that a bogus length is
+        // rejected instead of being passed to the allocator.
+        let length = usize::try_from(self.read_varint()?).map_err(|_| Error::UnexpectedEof)?;
+        let bytes = self.take(length)?;
 
-        self.reader.read_exact(&mut buffer)?;
-
-        match String::from_utf8(buffer) {
-            Ok(string) => Ok(string),
-            Err(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Invalid UTF-8 string",
-            )),
+        match core::str::from_utf8(bytes) {
+            Ok(string) => Ok(String::from(string)),
+            Err(_) => Err(Error::InvalidUtf8),
         }
     }
 
     pub fn read_varint(&mut self) -> Result<u64> {
         let mut bytes = [0u8; 9];
 
-        self.reader.read_exact(&mut bytes[..1])?;
+        self.read_exact(&mut bytes[..1])?;
 
         let mut n_bytes = if bytes[0] != 0 {
             bytes[0].trailing_zeros() as usize + 1
@@ -145,7 +187,7 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
         }
 
         if n_bytes > 1 {
-            self.reader.read_exact(&mut bytes[1..n_bytes])?;
+            self.read_exact(&mut bytes[1..n_bytes])?;
         }
 
         let mut value: u64 = 0;
@@ -162,7 +204,7 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
     }
 
     pub fn read_struct<S: Struct>(&mut self, value: &mut S) -> Result<()> {
-        value.decode_body(self.reader)
+        value.decode_body(self)
     }
 }
 
@@ -170,8 +212,8 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
 pub trait Struct {
     fn size_of_body(&self) -> usize;
 
-    fn encode_body<W: Write>(&self, writer: &mut W) -> Result<()>;
-    fn decode_body<R: Read + Seek>(&mut self, reader: &mut R) -> Result<()>;
+    fn encode_body(&self, writer: &mut Writer<'_>) -> Result<()>;
+    fn decode_body(&mut self, reader: &mut Reader<'_>) -> Result<()>;
 }
 
 #[doc(hidden)]
@@ -183,11 +225,11 @@ pub trait Message {
     fn size_of_head(&self) -> usize;
     fn size_of_tail(&self) -> usize;
 
-    fn encode_head<W: Write>(&self, writer: &mut W) -> Result<()>;
-    fn encode_tail<W: Write>(&self, writer: &mut W) -> Result<()>;
+    fn encode_head(&self, bytes: &mut [u8]) -> Result<()>;
+    fn encode_tail(&self, bytes: &mut [u8]) -> Result<()>;
 
-    fn decode_head<R: Read + Seek>(&mut self, reader: &mut R) -> Result<()>;
-    fn decode_tail<R: Read + Seek>(&mut self, reader: &mut R) -> Result<()>;
+    fn decode_head(&mut self, bytes: &[u8]) -> Result<()>;
+    fn decode_tail(&mut self, bytes: &[u8]) -> Result<()>;
 }
 
 /// The preamble of a message. It consists of the message ID
@@ -224,61 +266,24 @@ pub fn size_of_varint(value: u64) -> usize {
     if data_bits > 56 { 9 } else { bytes }
 }
 
-/// Reads the preamble of a message from the given reader.
-pub fn read_preamble<R: Read + Seek>(reader: &mut R) -> Result<Preamble> {
-    let mut preamble = Preamble {
-        id: 0,
-        tail_size: 0,
-    };
-
-    let offset = reader.stream_position()?;
-
-    {
-        let mut reader = Reader::new(reader);
-
-        preamble.id = reader.read_integer::<u32>()?;
-        preamble.tail_size = reader.read_integer::<u32>()?;
-    }
-
-    reader.seek(SeekFrom::Start(offset))?;
-
-    Ok(preamble)
-}
-
-/// Reads only the message head from the given reader and returns the final message.
-/// The message is default initialized before decoding the head.
-pub fn read_head<M: Default + Message, H: Read + Seek>(head_reader: &mut H) -> Result<M> {
-    let mut message = M::default();
-
-    message.decode_head(head_reader)?;
-
-    Ok(message)
-}
-
-/// Reads the message head and tail from the given readers and returns the final message.
-/// The message is default initialized before decoding the head and tail.
-pub fn read_head_tail<M: Default + Message, H: Read + Seek, T: Read + Seek>(
-    head_reader: &mut H,
-    tail_reader: &mut T,
-) -> Result<M> {
-    let mut message = M::default();
-
-    message.decode_head(head_reader)?;
-    message.decode_tail(tail_reader)?;
-
-    Ok(message)
-}
-
 /// Reads the message preamble from the given buffer and returns the preamble.
 pub fn preamble_from_bytes(bytes: &[u8]) -> Result<Preamble> {
-    let mut cursor = Cursor::new(bytes);
-    read_preamble(&mut cursor)
+    let mut reader = Reader::new(bytes);
+
+    let id = reader.read_integer::<u32>()?;
+    let tail_size = reader.read_integer::<u32>()?;
+
+    Ok(Preamble::new(id, tail_size))
 }
 
 /// Reads the message head from the given buffer and returns the final message.
 /// The message is default initialized before decoding the head.
 pub fn head_from_bytes<M: Default + Message>(bytes: &[u8]) -> Result<M> {
-    read_head(&mut Cursor::new(bytes))
+    let mut message = M::default();
+
+    message.decode_head(bytes)?;
+
+    Ok(message)
 }
 
 /// Reads the message head and tail from the given buffers and returns the final message.
@@ -289,15 +294,15 @@ pub fn head_tail_from_bytes<M: Default + Message>(
 ) -> Result<M> {
     let mut message = M::default();
 
-    message.decode_head(&mut Cursor::new(head_bytes))?;
-    message.decode_tail(&mut Cursor::new(tail_bytes))?;
+    message.decode_head(head_bytes)?;
+    message.decode_tail(tail_bytes)?;
 
     Ok(message)
 }
 
-/// Writes the preamble of a message to the given writer.
-pub fn write_preamble<W: Write>(writer: &mut W, preamble: Preamble) -> Result<()> {
-    let mut writer = Writer::new(writer);
+/// Writes the preamble of a message to the start of the given buffer.
+pub fn write_preamble(bytes: &mut [u8], preamble: Preamble) -> Result<()> {
+    let mut writer = Writer::new(bytes);
 
     writer.write_integer(preamble.id())?;
     writer.write_integer(preamble.tail_size())?;
@@ -305,45 +310,47 @@ pub fn write_preamble<W: Write>(writer: &mut W, preamble: Preamble) -> Result<()
     Ok(())
 }
 
-/// Writes the message head to the given writer.
-pub fn write_head<M: Message, W: Write>(writer: &mut W, message: &M) -> Result<()> {
-    message.encode_head(writer)
+/// Writes the message head to the start of the given buffer.
+/// The buffer must hold at least [`Message::size_of_head`] bytes.
+pub fn write_head<M: Message>(bytes: &mut [u8], message: &M) -> Result<()> {
+    message.encode_head(bytes)
 }
 
-/// Writes the message head and tail to the given writers.
-pub fn write_head_tail<M: Message, H: Write, T: Write>(
-    head_writer: &mut H,
-    tail_writer: &mut T,
+/// Writes the message head and tail to the start of the given buffers.
+/// The buffers must hold at least [`Message::size_of_head`] and
+/// [`Message::size_of_tail`] bytes, respectively.
+pub fn write_head_tail<M: Message>(
+    head_bytes: &mut [u8],
+    tail_bytes: &mut [u8],
     message: &M,
 ) -> Result<()> {
-    message.encode_head(head_writer)?;
-    message.encode_tail(tail_writer)?;
+    message.encode_head(head_bytes)?;
+    message.encode_tail(tail_bytes)?;
 
     Ok(())
 }
 
 /// Write the message preamble to a temporary buffer and returns the written bytes.
 pub fn preamble_to_bytes(preamble: &Preamble) -> Result<Vec<u8>> {
-    let mut cursor = Cursor::new(Vec::with_capacity(8));
+    let mut buffer = vec![0; 8];
 
-    write_preamble(&mut cursor, *preamble).map(|_| cursor.into_inner())
+    write_preamble(&mut buffer, *preamble).map(|_| buffer)
 }
 
 /// Writes the message head to a temporary buffer and returns the written bytes.
 pub fn head_to_bytes<M: Message>(message: &M) -> Result<Vec<u8>> {
-    let mut cursor = Cursor::new(Vec::with_capacity(M::HEAD_SIZE));
+    let mut buffer = vec![0; message.size_of_head()];
 
-    write_head(&mut cursor, message).map(|_| cursor.into_inner())
+    write_head(&mut buffer, message).map(|_| buffer)
 }
 
 /// Writes the message head and tail to temporary buffers and returns the written bytes
 /// as a tuple of byte vectors.
 pub fn head_tail_to_bytes<M: Message>(message: &M) -> Result<(Vec<u8>, Vec<u8>)> {
-    let mut head_cursor = Cursor::new(Vec::with_capacity(M::HEAD_SIZE));
-    let mut tail_cursor = Cursor::new(Vec::new());
+    let mut head_buffer = vec![0; message.size_of_head()];
+    let mut tail_buffer = vec![0; message.size_of_tail()];
 
-    write_head_tail(&mut head_cursor, &mut tail_cursor, message)
-        .map(|_| (head_cursor.into_inner(), tail_cursor.into_inner()))
+    write_head_tail(&mut head_buffer, &mut tail_buffer, message).map(|_| (head_buffer, tail_buffer))
 }
 
 #[macro_export]

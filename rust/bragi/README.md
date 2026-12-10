@@ -6,6 +6,8 @@ and Rust software written for [Managarm](https://github.com/managarm/bragi/manag
 The bindings can be generated from a `build.rs` file with the help of the 
 [`bragi-build`](https://crates.io/crates/bragi-build) crate.
 
+The crate is `no_std` and only needs `alloc`.
+
 ## Examples
 
 Given the example bragi message:
@@ -28,11 +30,11 @@ bragi::include_binding!(mod bindings = "bindings.rs");
 ### Encoding a message into a `Vec<u8>`
 
 ```rs
-fn encode_an_example_message() -> std::io::Result<Vec<u8>> {
+fn encode_an_example_message() -> bragi::Result<Vec<u8>> {
     // Create an example message
     let msg = bindings::ExampleMessage::new(1337, 420);
     // Encode an example message into a byte buffer.
-    let buffer = bragi::message_head_to_bytes(&msg)?;
+    let buffer = bragi::head_to_bytes(&msg)?;
 
     Ok(buffer)
 }
@@ -41,7 +43,7 @@ fn encode_an_example_message() -> std::io::Result<Vec<u8>> {
 ### Decoding a message from a `Vec<u8>`
 
 ```rs
-fn decode_an_example_message(buffer: &[u8]) -> std::io::Result<()> {
+fn decode_an_example_message(buffer: &[u8]) -> bragi::Result<()> {
     // Decode an example message
     let msg: bindings::ExampleMessage = bragi::head_from_bytes(buffer)?;
     // Print the decoded message
